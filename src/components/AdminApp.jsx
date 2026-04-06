@@ -49,7 +49,7 @@ export default function AdminApp() {
       try {
         const userDoc = await getDoc(doc(db, "users", user.uid));
         let role = ''; if(userDoc.exists()) role = userDoc.data().role;
-        if(role !== 'admin' && user.email.toLowerCase() !== '2310041@ritindia.edu') {
+        if(role !== 'admin' && user.email.toLowerCase() !== 'tanishkokane2006@gmail.com') {
           alert("Unauthorized Scope Isolation.");
           window.location.href = 'dashboard.html';
         } else {

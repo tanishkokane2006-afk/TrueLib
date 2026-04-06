@@ -16,7 +16,7 @@ export default function AuthApp() {
           const userDoc = await getDoc(doc(db, "users", user.uid));
           let role = '';
           if(userDoc.exists()) role = userDoc.data().role;
-          if(user.email.toLowerCase() === '2310041@ritindia.edu') role = 'admin';
+          if(user.email.toLowerCase() === 'tanishkokane2006@gmail.com') role = 'admin';
           
           if (role === 'admin') window.location.href = 'admin.html';
           else window.location.href = 'dashboard.html';
@@ -70,7 +70,7 @@ export default function AuthApp() {
         const userCredential = await createUserWithEmailAndPassword(auth, email, password);
         const user = userCredential.user;
 
-        const role = email.toLowerCase() === '2310041@ritindia.edu' ? 'admin' : 'member';
+        const role = email.toLowerCase() === 'tanishkokane2006@gmail.com' ? 'admin' : 'member';
         await setDoc(doc(db, "users", user.uid), {
             name: name, email: email, role: role, status: 'active', createdAt: new Date()
         });
