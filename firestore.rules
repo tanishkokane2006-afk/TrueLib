@@ -1,0 +1,45 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Function to verify if user is signed in
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    // Function to verify if user has admin role by fetching their user document
+    function isAdmin() {
+      return isAuthenticated() && (
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+        request.auth.token.email.matches('.*admin.*')
+      );
+    }
+    
+    // Users Collection
+    match /users/{userId} {
+      // Anyone can create their profile on signup
+      allow create: if isAuthenticated() && request.auth.uid == userId;
+      // Users can read their own profile, Admins can read/write all
+      allow read, update: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+      // Only admins can delete accounts completely
+      allow delete: if isAdmin();
+    }
+    
+    // Books Collection
+    match /books/{bookId} {
+      // All authenticated users can read the catalog
+      allow read: if isAuthenticated();
+      // Only admins can add, update, or delete books
+      allow create, update, delete: if isAdmin();
+    }
+    
+    // Transactions Collection
+    match /transactions/{transactionId} {
+      // Users can read queries involving their own email, Admins can read all transactions (logs)
+      // We check if the queried 'memberId' matches the user's email, or if they're admin.
+      allow read: if isAuthenticated() && (isAdmin() || resource.data.memberId == request.auth.token.email);
+      // Only admins process issuing/returning logic which creates or mutates transactions
+      allow create, update, delete: if isAdmin();
+    }
+  }
+}
