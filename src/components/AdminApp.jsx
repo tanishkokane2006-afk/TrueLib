@@ -1,4 +1,9 @@
 import React, { useState, useEffect } from 'react';
+import { useSelector, useDispatch } from 'react-redux';
+import { setBooks } from '../store/slices/bookSlice';
+import { setUsers, setCurrentUser, setUserRole } from '../store/slices/userSlice';
+import { setTransactions } from '../store/slices/transactionSlice';
+import { setTheme, toggleSidebar, setSidebarOpen, setActiveTab } from '../store/slices/uiSlice';
 import { auth, db } from '../firebase.js';
 import { onAuthStateChanged, signOut } from "firebase/auth";
 import { collection, onSnapshot, getDoc, doc, setDoc, deleteDoc, updateDoc, addDoc, query, where, getDocs } from "firebase/firestore";
@@ -8,22 +13,17 @@ const GAS_URL = "https://script.google.com/macros/s/AKfycbwcBaI5f-qA1IOxEDAVbQWx
 const PAGE_SIZE = 10;
 
 export default function AdminApp() {
-  const [currentUserEmail, setCurrentUserEmail] = useState(null);
-  const [userInitial, setUserInitial] = useState('A');
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [activeTab, setActiveTab] = useState('view-dashboard');
-  const [theme, setTheme] = useState(localStorage.getItem('theme') || 'light');
+  const dispatch = useDispatch();
+  
+  // Redux State
+  const { booksCache, stats } = useSelector(state => state.books);
+  const { usersCache, currentUser, userInitial, role } = useSelector(state => state.users);
+  const { transCache, overdueCache } = useSelector(state => state.transactions);
+  const { theme, sidebarOpen, activeTab } = useSelector(state => state.ui);
 
-  // Stats
-  const [stats, setStats] = useState({ total: 0, available: 0, issued: 0, members: 0 });
+  const currentUserEmail = currentUser?.email;
 
-  // Caches
-  const [booksCache, setBooksCache] = useState([]);
-  const [usersCache, setUsersCache] = useState([]);
-  const [transCache, setTransCache] = useState([]);
-  const [overdueCache, setOverdueCache] = useState([]);
-
-  // Pagination & Sorting
+  // Pagination & Sorting (Keeping local for now as they are view-specific)
   const [booksState, setBooksState] = useState({ page: 1, sort: { key: 'title', asc: true } });
   const [usersState, setUsersState] = useState({ page: 1, sort: { key: 'email', asc: true } });
   const [transState, setTransState] = useState({ page: 1, sort: { key: 'issueDate', asc: false }, search: '', status: '' });
@@ -32,6 +32,7 @@ export default function AdminApp() {
   // Modals & UI States
   const [circTab, setCircTab] = useState('issue');
   const [bookModal, setBookModal] = useState({ isOpen: false, data: null });
+  const [memberModal, setMemberModal] = useState({ isOpen: false, data: null });
   const [isSubmitting, setIsSubmitting] = useState(false);
   
   // Sheet Sync State
@@ -43,67 +44,53 @@ export default function AdminApp() {
     const unsubscribeAuth = onAuthStateChanged(auth, async (user) => {
       if (!user) { window.location.href = 'index.html'; return; }
       
-      setCurrentUserEmail(user.email);
-      setUserInitial(user.email.charAt(0).toUpperCase());
+      dispatch(setCurrentUser({ email: user.email, uid: user.uid }));
       
       try {
         const userDoc = await getDoc(doc(db, "users", user.uid));
-        let role = ''; if(userDoc.exists()) role = userDoc.data().role;
-        if(role !== 'admin' && user.email.toLowerCase() !== 'tanishkokane2006@gmail.com') {
+        let userRole = ''; if(userDoc.exists()) userRole = userDoc.data().role;
+        if(userRole !== 'admin' && user.email.toLowerCase() !== 'tanishkokane2006@gmail.com') {
           alert("Unauthorized Scope Isolation.");
           window.location.href = 'dashboard.html';
         } else {
+          dispatch(setUserRole(userRole || 'admin'));
           setupAdminListeners();
         }
       } catch(e) { window.location.href = 'dashboard.html'; }
     });
 
     return () => unsubscribeAuth();
-  }, []);
+  }, [dispatch]);
 
   const setupAdminListeners = () => {
     onSnapshot(collection(db, "books"), snap => {
-      let cache = []; let t = 0; let a = 0;
+      let cache = [];
       snap.forEach(d => {
         const b = d.data(); let av = b.availableCopies; if(av === undefined) av = b.totalCopies;
-        t += parseInt(b.totalCopies) || 0; a += parseInt(av) || 0;
         cache.push({ id: d.id, bookId: b.bookId || d.id.substring(0,6), title: b.title, author: b.author, genre: b.genre, totalCopies: b.totalCopies, availableCopies: av });
       });
-      setBooksCache(cache);
-      setStats(s => ({ ...s, total: t, available: a, issued: t - a }));
+      dispatch(setBooks(cache));
     });
 
     onSnapshot(collection(db, "users"), snap => {
       let cache = [];
       snap.forEach(d => cache.push({ id: d.id, ...d.data() }));
-      setUsersCache(cache);
-      setStats(s => ({ ...s, members: snap.size }));
+      dispatch(setUsers(cache));
     });
 
     onSnapshot(collection(db, "transactions"), snap => {
-      let trans = []; let ovd = [];
-      const dNow = new Date(); dNow.setHours(0,0,0,0);
+      let trans = [];
       snap.forEach(d => {
         const t = { id: d.id, ...d.data() }; 
         trans.push(t);
-        if(t.status === 'issued') {
-          const dueObj = new Date(t.dueDate); dueObj.setHours(0,0,0,0);
-          if(dNow > dueObj) { 
-            t.daysLate = Math.ceil((dNow - dueObj)/(1000*3600*24)); 
-            ovd.push(t); 
-          }
-        }
       });
-      setTransCache(trans); setOverdueCache(ovd);
+      dispatch(setTransactions(trans));
     });
   };
 
-  const toggleTheme = () => {
-    const current = document.documentElement.getAttribute('data-theme');
-    const target = current === 'dark' ? 'light' : 'dark';
-    document.documentElement.setAttribute('data-theme', target);
-    localStorage.setItem('theme', target);
-    setTheme(target);
+  const handleToggleTheme = () => {
+    const target = theme === 'dark' ? 'light' : 'dark';
+    dispatch(setTheme(target));
   };
 
   const handleSort = (stateObj, setStateFunc, key) => {
@@ -244,6 +231,34 @@ export default function AdminApp() {
     finally { setIsSubmitting(false); }
   };
 
+  const handleMemberSubmit = async (e) => {
+    e.preventDefault();
+    setIsSubmitting(true);
+    const formData = new FormData(e.target);
+    const email = formData.get('mEmail').toLowerCase();
+    const data = {
+      name: formData.get('mName'),
+      email: email,
+      role: formData.get('mRole'),
+      status: formData.get('mStatus'),
+      modifiedAt: new Date()
+    };
+
+    try {
+      if(memberModal.data?.id) {
+        await updateDoc(doc(db, "users", memberModal.data.id), data);
+        showToast("Member identity updated", "success");
+      } else {
+        // For manual addition, we use a random ID or email-based ID. 
+        // Using addDoc for simplicity, as Auth users will have their own UIDs later.
+        await addDoc(collection(db, "users"), { ...data, createdAt: new Date() });
+        showToast("New member enrolled successfully", "success");
+      }
+      setMemberModal({ isOpen: false, data: null });
+    } catch(err) { showToast(err.message, "error"); } 
+    finally { setIsSubmitting(false); }
+  };
+
   const handleSyncSheets = async () => {
     setIsSyncing(true);
     try {
@@ -288,31 +303,31 @@ export default function AdminApp() {
             </div>
           </div>
           <nav className="sidebar-nav" style={{display:'flex', flexDirection:'column', gap:'0.5rem', flex:1}}>
-            <a href="#" className={`nav-item ${activeTab==='view-dashboard'?'active':''}`} onClick={(e)=>{e.preventDefault();setActiveTab('view-dashboard');setSidebarOpen(false);}}>
+            <a href="#" className={`nav-item ${activeTab==='view-dashboard'?'active':''}`} onClick={(e)=>{e.preventDefault();dispatch(setActiveTab('view-dashboard'));dispatch(setSidebarOpen(false));}}>
               <svg className="svg-icon" viewBox="0 0 24 24"><path d="M21.21 15.89A10 10 0 1 1 8 2.83"></path><path d="M22 12A10 10 0 0 0 12 2v10z"></path></svg>
               Dashboard Analytics
             </a>
-            <a href="#" className={`nav-item ${activeTab==='view-books'?'active':''}`} onClick={(e)=>{e.preventDefault();setActiveTab('view-books');setSidebarOpen(false);}}>
+            <a href="#" className={`nav-item ${activeTab==='view-books'?'active':''}`} onClick={(e)=>{e.preventDefault();dispatch(setActiveTab('view-books'));dispatch(setSidebarOpen(false));}}>
               <svg className="svg-icon" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><line x1="12" y1="8" x2="12" y2="16"></line><line x1="8" y1="12" x2="16" y2="12"></line></svg>
               Inventory Management
             </a>
-            <a href="#" className={`nav-item ${activeTab==='view-issue-return'?'active':''}`} onClick={(e)=>{e.preventDefault();setActiveTab('view-issue-return');setSidebarOpen(false);}}>
+            <a href="#" className={`nav-item ${activeTab==='view-issue-return'?'active':''}`} onClick={(e)=>{e.preventDefault();dispatch(setActiveTab('view-issue-return'));dispatch(setSidebarOpen(false));}}>
               <svg className="svg-icon" viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path><polyline points="9 22 9 12 15 12 15 22"></polyline></svg>
               Circulation Desk
             </a>
-            <a href="#" className={`nav-item ${activeTab==='view-members'?'active':''}`} onClick={(e)=>{e.preventDefault();setActiveTab('view-members');setSidebarOpen(false);}}>
+            <a href="#" className={`nav-item ${activeTab==='view-members'?'active':''}`} onClick={(e)=>{e.preventDefault();dispatch(setActiveTab('view-members'));dispatch(setSidebarOpen(false));}}>
               <svg className="svg-icon" viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
               Directory
             </a>
-            <a href="#" className={`nav-item ${activeTab==='view-transactions'?'active':''}`} onClick={(e)=>{e.preventDefault();setActiveTab('view-transactions');setSidebarOpen(false);}}>
+            <a href="#" className={`nav-item ${activeTab==='view-transactions'?'active':''}`} onClick={(e)=>{e.preventDefault();dispatch(setActiveTab('view-transactions'));dispatch(setSidebarOpen(false));}}>
               <svg className="svg-icon" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="16" y1="13" x2="8" y2="13"></line><line x1="16" y1="17" x2="8" y2="17"></line><polyline points="10 9 9 9 8 9"></polyline></svg>
               Transaction Logs
             </a>
-            <a href="#" className={`nav-item ${activeTab==='view-overdue'?'active':''}`} onClick={(e)=>{e.preventDefault();setActiveTab('view-overdue');setSidebarOpen(false);}}>
+            <a href="#" className={`nav-item ${activeTab==='view-overdue'?'active':''}`} onClick={(e)=>{e.preventDefault();dispatch(setActiveTab('view-overdue'));dispatch(setSidebarOpen(false));}}>
               <svg className="svg-icon" viewBox="0 0 24 24"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path><line x1="12" y1="9" x2="12" y2="13"></line><line x1="12" y1="17" x2="12.01" y2="17"></line></svg>
               Overdue Alerts
             </a>
-            <a href="#" className={`nav-item ${activeTab==='view-sheets'?'active':''}`} onClick={(e)=>{e.preventDefault();setActiveTab('view-sheets');setSidebarOpen(false);}}>
+            <a href="#" className={`nav-item ${activeTab==='view-sheets'?'active':''}`} onClick={(e)=>{e.preventDefault();dispatch(setActiveTab('view-sheets'));dispatch(setSidebarOpen(false));}}>
               <svg className="svg-icon" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path></svg>
               Cloud Sync
             </a>
@@ -326,13 +341,13 @@ export default function AdminApp() {
         <main className="main-content">
           <header className="page-topbar">
             <div style={{display:'flex', alignItems:'center', gap:'1rem'}}>
-              <button className="hamburger-btn" onClick={() => setSidebarOpen(!sidebarOpen)}>
+              <button className="hamburger-btn" onClick={() => dispatch(toggleSidebar())}>
                 <svg className="svg-icon" viewBox="0 0 24 24"><line x1="3" y1="12" x2="21" y2="12"></line><line x1="3" y1="6" x2="21" y2="6"></line><line x1="3" y1="18" x2="21" y2="18"></line></svg>
               </button>
               <h1 className="page-title">{activeTab.replace('view-', '').replace('-', ' ').replace(/\b\w/g, l => l.toUpperCase())}</h1>
             </div>
             <div style={{display:'flex', alignItems:'center', gap:'1.5rem'}}>
-              <button className="theme-toggle" onClick={toggleTheme}>
+              <button className="theme-toggle" onClick={handleToggleTheme}>
                 <svg className="svg-icon" viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
               </button>
               <div className="user-profile">
@@ -389,11 +404,11 @@ export default function AdminApp() {
                         {paginBooks.length === 0 ? <tr><td colSpan="6" style={{textAlign:'center', padding:'2rem'}}>Loading inventory...</td></tr> : 
                           paginBooks.map(b => (
                             <tr key={b.id}>
-                              <td>{b.bookId}</td><td><strong>{b.title}</strong></td>
-                              <td>{b.author}</td><td>{b.totalCopies || 0}</td>
-                              <td><span className={`badge ${b.availableCopies>0?'badge-success':'badge-danger'}`}>{b.availableCopies}</span></td>
-                              <td>
-                                <div style={{display:'flex', gap:'0.5rem'}}>
+                              <td data-label="Book ID">{b.bookId}</td><td data-label="Title"><strong>{b.title}</strong></td>
+                              <td data-label="Author">{b.author}</td><td data-label="Total">{b.totalCopies || 0}</td>
+                              <td data-label="Available"><span className={`badge ${b.availableCopies>0?'badge-success':'badge-danger'}`}>{b.availableCopies}</span></td>
+                              <td data-label="Actions">
+                                <div style={{display:'flex', gap:'0.5rem', width: '100%', justifyContent: 'flex-end'}}>
                                   <button className="btn btn-sm btn-outline" onClick={() => setBookModal({isOpen:true, data: b})}>Edit</button>
                                   <button className="btn btn-sm btn-danger" onClick={() => handleDeleteBook(b.id)}>Del</button>
                                 </div>
@@ -483,7 +498,10 @@ export default function AdminApp() {
           {activeTab === 'view-members' && (
             <div className="view-section active">
               <div className="institute-panel" style={{padding:'2.5rem'}}>
-                <h2 style={{fontSize:'1.5rem', marginBottom:'2rem'}}>Member Directory</h2>
+                <div style={{display:'flex', justifyContent:'space-between', alignItems:'center', marginBottom:'2rem', flexWrap:'wrap', gap:'1rem'}}>
+                  <h2 style={{fontSize:'1.5rem'}}>Member Directory</h2>
+                  <button className="btn btn-primary" onClick={() => setMemberModal({ isOpen: true, data: null })}>Enroll New Member</button>
+                </div>
                 <div className="table-wrapper">
                   <div className="table-responsive">
                     <table>
@@ -498,12 +516,17 @@ export default function AdminApp() {
                         {paginUsers.length === 0 ? <tr><td colSpan="5" style={{textAlign:'center', padding:'2rem'}}>0 Faculty/Student Results</td></tr> :
                           paginUsers.map(u => (
                             <tr key={u.id}>
-                              <td><strong>{u.email||'-'}</strong></td><td>{u.name||'-'}</td>
-                              <td><span className={`badge ${u.role==='admin'?'badge-warning':'badge-success'}`}>{u.role||'member'}</span></td>
-                              <td><span className={`badge ${u.status==='suspended'?'badge-danger':'badge-primary'}`}>{u.status||'active'}</span></td>
-                              <td><button className={`btn btn-sm ${u.status==='suspended'?'btn-success':'btn-outline'}`} onClick={()=>handleToggleSuspend(u)}>
-                                {u.status==='suspended' ? 'Activate' : 'Suspend'}
-                              </button></td>
+                              <td data-label="Email"><strong>{u.email||'-'}</strong></td><td data-label="Name">{u.name||'-'}</td>
+                              <td data-label="Role"><span className={`badge ${u.role==='admin'?'badge-warning':'badge-success'}`}>{u.role||'member'}</span></td>
+                              <td data-label="State"><span className={`badge ${u.status==='suspended'?'badge-danger':'badge-primary'}`}>{u.status||'active'}</span></td>
+                              <td data-label="Controls">
+                                <div style={{display:'flex', gap:'0.5rem', width: '100%', justifyContent: 'flex-end'}}>
+                                  <button className={`btn btn-sm ${u.status==='suspended'?'btn-success':'btn-outline'}`} onClick={()=>handleToggleSuspend(u)}>
+                                    {u.status==='suspended' ? 'Activate' : 'Suspend'}
+                                  </button>
+                                  <button className="btn btn-sm btn-outline" onClick={() => setMemberModal({isOpen:true, data: u})}>Edit</button>
+                                </div>
+                              </td>
                             </tr>
                           ))
                         }
@@ -547,10 +570,10 @@ export default function AdminApp() {
                         {paginTrans.length === 0 ? <tr><td colSpan="6" style={{textAlign:'center', padding:'2rem'}}>0 Ledger Events Found</td></tr> :
                           paginTrans.map(t => (
                             <tr key={t.id}>
-                              <td>{t.issueDate||'-'}</td><td><span style={{fontSize:'0.85rem'}}>{t.memberId||'-'}</span></td>
-                              <td><strong style={{fontSize:'0.95rem'}}>{t.bookTitle||'-'}</strong></td><td>{t.dueDate||'-'}</td>
-                              <td><span className={`badge ${t.status==='returned'?'badge-success':'badge-warning'}`} style={{textTransform:'capitalize'}}>{t.status}</span></td>
-                              <td><strong style={{color:'var(--danger-color)'}}>{t.fineAmount > 0 ? "₹"+t.fineAmount : "-"}</strong></td>
+                              <td data-label="Log Date">{t.issueDate||'-'}</td><td data-label="Identity"><span style={{fontSize:'0.85rem'}}>{t.memberId||'-'}</span></td>
+                              <td data-label="Asset"><strong style={{fontSize:'0.95rem'}}>{t.bookTitle||'-'}</strong></td><td data-label="Expectancy">{t.dueDate||'-'}</td>
+                              <td data-label="State"><span className={`badge ${t.status==='returned'?'badge-success':'badge-warning'}`} style={{textTransform:'capitalize'}}>{t.status}</span></td>
+                              <td data-label="Penalty"><strong style={{color:'var(--danger-color)'}}>{t.fineAmount > 0 ? "₹"+t.fineAmount : "-"}</strong></td>
                             </tr>
                           ))
                         }
@@ -615,8 +638,8 @@ export default function AdminApp() {
                         {paginOverdue.length === 0 ? <tr><td colSpan="4" style={{textAlign:'center', padding:'2rem'}}>Exceptional integrity. 0 Overdue Assets.</td></tr> :
                           paginOverdue.map((t, i) => (
                             <tr key={i}>
-                              <td><strong>{t.memberId||'-'}</strong></td><td>{t.bookTitle||'-'}</td>
-                              <td>{t.dueDate||'-'}</td><td><span className="badge badge-danger">{t.daysLate} Days Penalty</span></td>
+                              <td data-label="Member Account"><strong>{t.memberId||'-'}</strong></td><td data-label="Holding Asset">{t.bookTitle||'-'}</td>
+                              <td data-label="Expectancy">{t.dueDate||'-'}</td><td data-label="Delinquency Time"><span className="badge badge-danger">{t.daysLate} Days Penalty</span></td>
                             </tr>
                           ))
                         }
@@ -664,6 +687,41 @@ export default function AdminApp() {
                 <input type="number" name="bTotal" className="form-control" min="1" required defaultValue={bookModal.data?.totalCopies || ''}/>
               </div>
               <button type="submit" className="btn btn-primary" style={{width:'100%', justifyContent:'center'}} disabled={isSubmitting}>Apply Institutional Changes</button>
+            </form>
+          </div>
+        </div>
+      )}
+      {memberModal.isOpen && (
+        <div className="modal-overlay active">
+          <div className="modal-content">
+            <div className="modal-header">
+              <h2 style={{fontSize:'1.5rem'}}>{memberModal.data ? 'Update Member Policy' : 'Enroll New Stakeholder'}</h2>
+              <button className="modal-close" onClick={() => setMemberModal({ isOpen: false, data: null })}>&times;</button>
+            </div>
+            <form onSubmit={handleMemberSubmit}>
+              <div className="form-group">
+                <label>Full Legal Name</label>
+                <input type="text" name="mName" className="form-control" required placeholder="Full Name" defaultValue={memberModal.data?.name || ''} />
+              </div>
+              <div className="form-group">
+                <label>Institutional Email Identifier</label>
+                <input type="email" name="mEmail" className="form-control" required placeholder="user@university.edu" defaultValue={memberModal.data?.email || ''} />
+              </div>
+              <div className="form-group">
+                <label>Institutional Role</label>
+                <select name="mRole" className="form-control" defaultValue={memberModal.data?.role || 'member'}>
+                  <option value="member">Student/Faculty (Member)</option>
+                  <option value="admin">Institutional Administrator</option>
+                </select>
+              </div>
+              <div className="form-group" style={{marginBottom:'2rem'}}>
+                <label>Account Standing</label>
+                <select name="mStatus" className="form-control" defaultValue={memberModal.data?.status || 'active'}>
+                  <option value="active">Active/Authorized</option>
+                  <option value="suspended">Suspended/Revoked</option>
+                </select>
+              </div>
+              <button type="submit" className="btn btn-primary" style={{width:'100%', justifyContent:'center'}} disabled={isSubmitting}>Commit Registry Changes</button>
             </form>
           </div>
         </div>
